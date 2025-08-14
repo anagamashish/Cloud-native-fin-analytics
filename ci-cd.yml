@@ -1,0 +1,42 @@
+name: ci-cd
+on:
+  push: { branches: [ main ] }
+  pull_request:
+jobs:
+  build-test-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Install deps
+        run: pip install -r services/api/requirements.txt
+      - name: Unit tests (placeholder)
+        run: echo "OK"
+      - name: Build Docker image
+        run: docker build -t ${{ secrets.REGISTRY }}/fin-analytics-api:${{ github.sha }} services/api
+      - name: Login & Push
+        if: ${{ github.ref == 'refs/heads/main' }}
+        run: |
+          echo ${{ secrets.REGISTRY_PASSWORD }} | docker login ${{ secrets.REGISTRY }} -u ${{ secrets.REGISTRY_USER }} --password-stdin
+          docker push ${{ secrets.REGISTRY }}/fin-analytics-api:${{ github.sha }}
+  deploy:
+    needs: build-test-scan
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set image in k8s manifest
+        run: sed -i 's|ghcr.io/your-user/fin-analytics-api:latest|${{ secrets.REGISTRY }}/fin-analytics-api:${{ github.sha }}|' k8s/deployment-api.yaml
+      - uses: azure/setup-kubectl@v4
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > ~/.kube/config
+      - name: Apply manifests
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/deployment-api.yaml
+          kubectl apply -f k8s/service-api.yaml
+          kubectl apply -f k8s/hpa-api.yaml
+          kubectl apply -f k8s/monitoring/prometheus.yaml
